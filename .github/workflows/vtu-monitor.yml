@@ -1,0 +1,99 @@
+name: VTU Internship Hunter 24/7 Monitor
+
+on:
+  schedule:
+    # Runs every 5 minutes, 24/7, unlimited free minutes on public repo
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      max_pages:
+        description: "Max API pages per payment type (Stipend / Free)"
+        required: false
+        default: "5"
+      max_notify:
+        description: "Max new match alerts per run"
+        required: false
+        default: "15"
+
+concurrency:
+  group: vtu-internship-monitor
+  cancel-in-progress: false
+
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install lightweight dependencies (API-only)
+        run: |
+          python -m pip install --upgrade pip
+          pip install PyYAML python-dotenv
+
+      - name: Restore SQLite tracking DB (prevents duplicate alerts)
+        uses: actions/cache/restore@v4
+        id: db-cache
+        with:
+          path: data/internships.db
+          key: vtu-db-${{ github.run_id }}
+          restore-keys: |
+            vtu-db-
+
+      - name: Ensure config and data directories exist
+        run: |
+          mkdir -p data
+          [ -f config/settings.yaml ] || cp config/settings.example.yaml config/settings.yaml
+
+      - name: Run VTU InternYet API scan & send alerts
+        env:
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          NTFY_SERVER: ${{ secrets.NTFY_SERVER || 'https://ntfy.sh' }}
+          NTFY_TOKEN: ${{ secrets.NTFY_TOKEN }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
+          SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          SMTP_TO_EMAIL: ${{ secrets.SMTP_TO_EMAIL }}
+          AI_PROVIDER: ${{ secrets.AI_PROVIDER || 'template' }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          API_PAGE_DELAY_SECONDS: "0.75"
+        run: |
+          set +e
+          MAX_PAGES="${{ github.event.inputs.max_pages || '5' }}"
+          MAX_NOTIFY="${{ github.event.inputs.max_notify || '15' }}"
+          python -m app.main --api-only --notify-matches --max-pages "$MAX_PAGES" --max-apply "$MAX_NOTIFY" --stats --export data/matches.csv
+          EXIT_CODE=$?
+          if [ "$EXIT_CODE" -eq 2 ]; then
+            echo "::warning::VTU API returned HTTP 429 rate limit; will automatically retry on the next 30-minute schedule."
+            exit 0
+          fi
+          exit "$EXIT_CODE"
+
+      - name: Save updated SQLite tracking DB
+        if: always() && hashFiles('data/internships.db') != ''
+        uses: actions/cache/save@v4
+        with:
+          path: data/internships.db
+          key: vtu-db-${{ github.run_id }}
+
+      - name: Upload matches CSV and log artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: vtu-matches-${{ github.run_number }}
+          path: |
+            data/matches.csv
+            data/hunter.log
+          retention-days: 7
+          if-no-files-found: ignore

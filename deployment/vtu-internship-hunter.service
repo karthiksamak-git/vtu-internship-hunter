@@ -1,0 +1,16 @@
+[Unit]
+Description=VTU Internship Hunter 24/7 Monitor
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/vtu_internship_hunter
+Environment="HEADLESS=true"
+ExecStart=/home/ubuntu/vtu_internship_hunter/.venv/bin/python -m app.main
+Restart=always
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

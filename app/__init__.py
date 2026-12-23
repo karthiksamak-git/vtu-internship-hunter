@@ -1,0 +1,1 @@
+"""VTU Internship Hunter package."""

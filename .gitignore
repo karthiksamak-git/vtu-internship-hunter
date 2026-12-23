@@ -1,0 +1,27 @@
+# Secrets & Environment
+.env
+config/settings.yaml
+config/gmail_credentials.json
+data/gmail_token.json
+
+# Runtime Data & Browser Profiles
+data/*.db
+data/*.db-journal
+data/*.log*
+data/*.csv
+data/browser_profile/
+data/chrome_profile/
+data/chrome_cdp_profile/
+data/profiles/
+data/screenshots/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Packaging
+*.zip

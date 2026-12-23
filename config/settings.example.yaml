@@ -1,0 +1,59 @@
+# VTU Internship Hunter - Example Configuration
+# Copy to config/settings.yaml and customize as needed.
+
+website:
+  base_url: "https://vtu.internyet.in"
+  api_base_url: "https://vtuapi.internyet.in/api/v2"
+  internships_url: "https://vtu.internyet.in/internships"
+  applied_url: "https://vtu.internyet.in/applied-internships"
+  login_url: "https://vtu.internyet.in/sign-in"
+
+monitoring:
+  enabled: true
+  interval_seconds: 240
+  dry_run: false
+  supervised_first_apply: false
+  max_apply_per_cycle: 10
+  max_pages_per_type: 50
+  api_page_delay_seconds: 0.35
+  max_retries: 3
+  retry_backoff_seconds: 10
+  page_timeout_ms: 30000
+  navigation_timeout_ms: 45000
+
+browser:
+  headless: false
+  user_data_dir: "data/browser_profile"
+  slow_mo_ms: 50
+  screenshot_on_error: true
+  screenshots_dir: "data/screenshots"
+
+database:
+  path: "data/internships.db"
+
+notifications:
+  gmail:
+    enabled: true
+    recipient_email: ""  # Set via GMAIL_RECIPIENT_EMAIL in .env or here
+    credentials_path: "config/gmail_credentials.json"
+    token_path: "data/gmail_token.json"
+  windows:
+    enabled: true
+  telegram:
+    enabled: true
+    bot_token: ""  # Set TELEGRAM_BOT_TOKEN in .env
+    chat_id: ""    # Set TELEGRAM_CHAT_ID in .env
+  discord:
+    enabled: true
+    webhook_url: ""  # Set DISCORD_WEBHOOK_URL in .env
+
+ai_message:
+  provider: "template"  # "openai", "gemini", or "template" (local fallback)
+  model: ""             # Optional override (defaults: gpt-4o-mini / gemini-2.5-flash)
+  max_length: 1000
+
+logging:
+  level: "INFO"
+  file: "data/hunter.log"
+  max_bytes: 5242880
+  backup_count: 5
