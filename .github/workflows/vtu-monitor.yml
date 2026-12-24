@@ -12,6 +12,10 @@ on:
         description: "Number of 2-minute refresh cycles (1 for quick test, 27 for full 54m)"
         required: false
         default: "1"
+      notify_initial:
+        description: "Notify currently available openings even if cache is empty (true/false)"
+        required: false
+        default: "false"
 
 concurrency:
   group: vtu-internship-monitor
@@ -42,9 +46,9 @@ jobs:
         id: db-cache
         with:
           path: data/searchcreators.db
-          key: sc-db-${{ github.run_id }}
+          key: sc-avail-db-${{ github.run_id }}
           restore-keys: |
-            sc-db-
+            sc-avail-db-
 
       - name: Ensure data directory exists
         run: mkdir -p data
@@ -69,9 +73,14 @@ jobs:
           fi
 
           echo "Starting searchcreators.org monitor: cycles=$CYCLES (2-minute interval)"
+          EXTRA_FLAGS=""
+          if [ "${{ github.event.inputs.notify_initial }}" = "true" ]; then
+            EXTRA_FLAGS="--notify-initial"
+          fi
           for ((i=1; i<=CYCLES; i++)); do
             echo "=== Refresh $i/$CYCLES ($(date -u +'%Y-%m-%d %H:%M:%S UTC')) ==="
-            python -m app.searchcreators_monitor --db data/searchcreators.db
+            python -m app.searchcreators_monitor --db data/searchcreators.db $EXTRA_FLAGS
+            EXTRA_FLAGS=""
             EXIT_CODE=$?
             if [ "$EXIT_CODE" -ne 0 ]; then
               echo "::warning::Refresh $i failed (exit $EXIT_CODE); retrying in 2 minutes."
@@ -88,4 +97,4 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: data/searchcreators.db
-          key: sc-db-${{ github.run_id }}
+          key: sc-avail-db-${{ github.run_id }}

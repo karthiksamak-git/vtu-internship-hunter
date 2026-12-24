@@ -220,6 +220,18 @@ class SeenStore:
             rows = conn.execute("SELECT job_id FROM seen_openings").fetchall()
             return {str(r[0]) for r in rows}
 
+    def remove_unseen(self, active_ids: set[str]) -> None:
+        """Remove job IDs that are no longer available (e.g. became full) so reopening triggers an alert."""
+        existing = self.get_seen_ids()
+        to_remove = existing - active_ids
+        if not to_remove:
+            return
+        with self._connect() as conn:
+            conn.executemany(
+                "DELETE FROM seen_openings WHERE job_id = ?",
+                [(jid,) for jid in to_remove],
+            )
+
     def mark_seen(self, items: list[SearchCreatorsOpening]) -> None:
         if not items:
             return
@@ -246,22 +258,29 @@ def run_check(
     smtp: SmtpEmailNotifier | None = None,
     fetcher=fetch_all_openings,
     logger: logging.Logger | None = None,
+    notify_on_empty_db: bool = False,
 ) -> tuple[int, bool]:
     """Run one check cycle. Returns (new_count, seeded_baseline)."""
     store = SeenStore(db_path)
     items, totals = fetcher()
     existing_ids = store.get_seen_ids()
+    active_ids = {it.job_id for it in items}
 
-    # First run: seed baseline without spamming all existing openings
-    if not existing_ids:
+    # Drop previously-seen items that went full/expired so if they reopen later, we alert again
+    if existing_ids:
+        store.remove_unseen(active_ids)
+        existing_ids = store.get_seen_ids()
+
+    # First run: seed baseline without spamming unless notify_on_empty_db=True
+    if not existing_ids and not notify_on_empty_db:
         store.mark_seen(items)
         summary = (
             f"Baseline saved: {totals.get('bengaluru_stipend', 0)} Stipend + "
             f"{totals.get('bengaluru_free_only', 0)} Free-only "
-            f"({totals.get('bengaluru_total', len(items))} total in Bengaluru Urban CSE; "
+            f"({totals.get('bengaluru_total', len(items))} available in Bengaluru Urban CSE; "
             f"site CSE totals: {totals.get('site_stipend', '?')} Stipend / "
             f"{totals.get('site_free', '?')} Free). "
-            f"You will only be alerted immediately when NEW openings appear!"
+            f"You will only be alerted immediately when NEW or REOPENED openings appear!"
         )
         if logger:
             logger.info("[BASELINE] %s", summary)
@@ -331,6 +350,11 @@ def main() -> int:
         default="data/searchcreators.db",
         help="Path to SQLite seen-openings database",
     )
+    parser.add_argument(
+        "--notify-initial",
+        action="store_true",
+        help="Notify all currently available openings even if DB is empty",
+    )
     args = parser.parse_args()
 
     load_dotenv()
@@ -371,6 +395,7 @@ def main() -> int:
             discord=discord,
             smtp=smtp,
             logger=logger,
+            notify_on_empty_db=args.notify_initial,
         )
         if seeded:
             logger.info("[DONE] Initial baseline seeded cleanly.")
