@@ -2,8 +2,10 @@ name: VTU Internship Hunter 24/7 Monitor
 
 on:
   schedule:
-    # Off-minute fallback schedule (use cron-job.org -> workflow_dispatch for exact 5-min triggers)
-    - cron: "7,22,37,52 * * * *"
+    # Two off-minute triggers/hour; each scheduled job loops every 5 minutes for 55 minutes
+    # so checks run continuously every 5 minutes without needing any external cron service.
+    - cron: "13 * * * *"
+    - cron: "43 * * * *"
   workflow_dispatch:
     inputs:
       max_pages:
@@ -11,9 +13,13 @@ on:
         required: false
         default: "5"
       max_notify:
-        description: "Max new match alerts per run"
+        description: "Max new match alerts per scan cycle"
         required: false
         default: "15"
+      cycles:
+        description: "Number of 5-minute scan cycles in this run (1 for quick test, 11 for full 55m)"
+        required: false
+        default: "1"
 
 concurrency:
   group: vtu-internship-monitor
@@ -22,7 +28,7 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 65
 
     steps:
       - name: Checkout repository
@@ -53,7 +59,7 @@ jobs:
           mkdir -p data
           [ -f config/settings.yaml ] || cp config/settings.example.yaml config/settings.yaml
 
-      - name: Run VTU InternYet API scan & send alerts
+      - name: Run VTU InternYet 5-minute scan loop & push ntfy alerts
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER || 'https://ntfy.sh' }}
@@ -72,13 +78,29 @@ jobs:
           set +e
           MAX_PAGES="${{ github.event.inputs.max_pages || '5' }}"
           MAX_NOTIFY="${{ github.event.inputs.max_notify || '15' }}"
-          python -m app.main --api-only --notify-matches --max-pages "$MAX_PAGES" --max-apply "$MAX_NOTIFY" --stats --export data/matches.csv
-          EXIT_CODE=$?
-          if [ "$EXIT_CODE" -eq 2 ]; then
-            echo "::warning::VTU API returned HTTP 429 rate limit; will automatically retry on the next 30-minute schedule."
-            exit 0
+          if [ "${{ github.event_name }}" = "schedule" ]; then
+            CYCLES=11
+          else
+            CYCLES="${{ github.event.inputs.cycles || '1' }}"
           fi
-          exit "$EXIT_CODE"
+
+          echo "Starting VTU InternYet monitor: cycles=$CYCLES, max_pages=$MAX_PAGES, max_notify=$MAX_NOTIFY"
+          for ((i=1; i<=CYCLES; i++)); do
+            echo "=== Cycle $i/$CYCLES ($(date -u +'%Y-%m-%d %H:%M:%S UTC')) ==="
+            python -m app.main --api-only --notify-matches --max-pages "$MAX_PAGES" --max-apply "$MAX_NOTIFY" --stats --export data/matches.csv
+            EXIT_CODE=$?
+            if [ "$EXIT_CODE" -eq 2 ]; then
+              echo "::warning::VTU API returned HTTP 429 rate limit on cycle $i; waiting 5 minutes before next scan."
+            elif [ "$EXIT_CODE" -ne 0 ]; then
+              echo "::warning::Cycle $i exited with code $EXIT_CODE; continuing to next cycle."
+            fi
+
+            if [ "$i" -lt "$CYCLES" ]; then
+              echo "Sleeping 300s until next 5-minute check..."
+              sleep 300
+            fi
+          done
+          exit 0
 
       - name: Save updated SQLite tracking DB
         if: always() && hashFiles('data/internships.db') != ''
