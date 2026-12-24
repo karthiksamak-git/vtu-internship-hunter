@@ -2,8 +2,8 @@ name: VTU Internship Hunter 24/7 Monitor
 
 on:
   schedule:
-    # Runs every 5 minutes, 24/7, unlimited free minutes on public repo
-    - cron: "*/5 * * * *"
+    # Off-minute fallback schedule (use cron-job.org -> workflow_dispatch for exact 5-min triggers)
+    - cron: "7,22,37,52 * * * *"
   workflow_dispatch:
     inputs:
       max_pages:
