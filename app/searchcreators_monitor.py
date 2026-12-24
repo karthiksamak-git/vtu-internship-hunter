@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import json
 import logging
 import os
 import re
@@ -26,6 +27,7 @@ FREE_URL = (
     "https://searchcreators.org/vtu-internship/internships/free/"
     "?q=&branch=CSE&mode=&city=Bengaluru+Urban&sort="
 )
+SEATS_URL = "https://searchcreators.org/vtu-internship/seats.json"
 USER_AGENT = (
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -55,6 +57,7 @@ class SearchCreatorsOpening:
     payment_type: str  # "Stipend" | "Free"
     stipend: str = ""
     facts: str = ""
+    is_passed: bool = False
 
 
 def parse_searchcreators_html(
@@ -70,6 +73,9 @@ def parse_searchcreators_html(
         if not job_id or job_id in seen:
             continue
         seen.add(job_id)
+
+        classes = set(attrs.get("class", "").split())
+        is_passed = "passed" in classes or "is-full" in classes
 
         title = html.unescape(attrs.get("data-title", "")).strip() or f"Internship #{job_id}"
         company = html.unescape(attrs.get("data-co", "")).strip() or "Unknown Company"
@@ -101,6 +107,7 @@ def parse_searchcreators_html(
                 payment_type=payment_type,
                 stipend=stipend,
                 facts=" | ".join(facts_list),
+                is_passed=is_passed,
             )
         )
 
@@ -127,12 +134,31 @@ def fetch_html(url: str, timeout: int = 20) -> str:
         return resp.read().decode("utf-8", errors="replace")
 
 
+def fetch_seats(seats_url: str = SEATS_URL, timeout: int = 15) -> dict[str, list]:
+    """Fetch live student-reported seat statuses (full / some / open) from seats.json."""
+    try:
+        raw = fetch_html(seats_url, timeout=timeout)
+        data = json.loads(raw)
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def is_limit_reached(job_id: str, seats: dict[str, list]) -> bool:
+    """Return True if students reported this company reached its application limit ('full')."""
+    entry = seats.get(str(job_id))
+    return isinstance(entry, list) and len(entry) > 0 and str(entry[0]).lower() == "full"
+
+
 def fetch_all_openings(
-    stipend_url: str = STIPEND_URL, free_url: str = FREE_URL
+    stipend_url: str = STIPEND_URL,
+    free_url: str = FREE_URL,
+    seats_url: str = SEATS_URL,
 ) -> tuple[list[SearchCreatorsOpening], dict[str, int]]:
-    """Fetch both Stipend and Free pages and merge cleanly (deduplicated by job_id)."""
+    """Fetch Stipend + Free pages + seats.json and return ONLY available (non-full, non-expired) openings."""
     stipend_html = fetch_html(stipend_url)
     free_html = fetch_html(free_url)
+    seats = fetch_seats(seats_url)
 
     stipend_items, totals = parse_searchcreators_html(stipend_html, "Stipend", stipend_url)
     free_items, free_totals = parse_searchcreators_html(free_html, "Free", free_url)
@@ -145,11 +171,19 @@ def fetch_all_openings(
         if item.job_id not in merged:
             merged[item.job_id] = item
 
-    all_items = list(merged.values())
-    totals["bengaluru_stipend"] = sum(1 for x in all_items if x.payment_type == "Stipend")
-    totals["bengaluru_free_only"] = sum(1 for x in all_items if x.payment_type == "Free")
-    totals["bengaluru_total"] = len(all_items)
-    return all_items, totals
+    available_items: list[SearchCreatorsOpening] = []
+    skipped_full = 0
+    for item in merged.values():
+        if item.is_passed or is_limit_reached(item.job_id, seats):
+            skipped_full += 1
+            continue
+        available_items.append(item)
+
+    totals["bengaluru_stipend"] = sum(1 for x in available_items if x.payment_type == "Stipend")
+    totals["bengaluru_free_only"] = sum(1 for x in available_items if x.payment_type == "Free")
+    totals["bengaluru_total"] = len(available_items)
+    totals["skipped_full_or_passed"] = skipped_full
+    return available_items, totals
 
 
 class SeenStore:

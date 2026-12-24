@@ -67,3 +67,33 @@ def test_run_check_seeds_baseline_then_notifies_only_new_openings(tmp_path: Path
     assert kwargs["click_url"] == "https://vtu.internyet.in/internships/103"
     assert kwargs["priority"] == "high"
     assert "ML Engineer Intern" in kwargs["title"]
+
+
+def test_limit_reached_and_passed_cards_are_excluded():
+    from unittest.mock import patch
+    from app.searchcreators_monitor import fetch_all_openings, is_limit_reached
+
+    seats = {
+        "557": ["full", 5, "today"],
+        "558": ["open", 2, "today"],
+    }
+    assert is_limit_reached("557", seats) is True
+    assert is_limit_reached("558", seats) is False
+    assert is_limit_reached("999", seats) is False
+
+    html_two = SAMPLE_HTML + """
+    <article class="card job-card" id="job-558" data-job="558" data-title="Available CSE Intern" data-co="OpenCo">
+      <div class="co-actions"><a href="https://vtu.internyet.in/internships/558-open">Apply</a></div>
+    </article>
+    <article class="card job-card passed" id="job-559" data-job="559" data-title="Expired Intern" data-co="OldCo">
+      <div class="co-actions"><a href="https://vtu.internyet.in/internships/559-old">Apply</a></div>
+    </article>
+    """
+    with (
+        patch("app.searchcreators_monitor.fetch_html", return_value=html_two),
+        patch("app.searchcreators_monitor.fetch_seats", return_value=seats),
+    ):
+        items, totals = fetch_all_openings()
+
+    assert [i.job_id for i in items] == ["558"]
+    assert totals["skipped_full_or_passed"] == 2
