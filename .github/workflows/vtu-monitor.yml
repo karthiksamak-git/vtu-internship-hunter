@@ -2,22 +2,14 @@ name: VTU Internship Hunter 24/7 Monitor
 
 on:
   schedule:
-    # Two off-minute triggers/hour; each scheduled job loops every 5 minutes for 55 minutes
-    # so checks run continuously every 5 minutes without needing any external cron service.
+    # Two off-minute triggers/hour; each scheduled job refreshes searchcreators.org
+    # every 2 minutes for 54 minutes straight, notifying ONLY when NEW openings appear.
     - cron: "13 * * * *"
     - cron: "43 * * * *"
   workflow_dispatch:
     inputs:
-      max_pages:
-        description: "Max API pages per payment type (Stipend / Free)"
-        required: false
-        default: "5"
-      max_notify:
-        description: "Max new match alerts per scan cycle"
-        required: false
-        default: "15"
       cycles:
-        description: "Number of 5-minute scan cycles in this run (1 for quick test, 11 for full 55m)"
+        description: "Number of 2-minute refresh cycles (1 for quick test, 27 for full 54m)"
         required: false
         default: "1"
 
@@ -28,7 +20,7 @@ concurrency:
 jobs:
   monitor:
     runs-on: ubuntu-latest
-    timeout-minutes: 65
+    timeout-minutes: 62
 
     steps:
       - name: Checkout repository
@@ -40,26 +32,24 @@ jobs:
           python-version: "3.12"
           cache: "pip"
 
-      - name: Install lightweight dependencies (API-only)
+      - name: Install lightweight dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install PyYAML python-dotenv
+          pip install python-dotenv
 
-      - name: Restore SQLite tracking DB (prevents duplicate alerts)
+      - name: Restore seen-openings DB cache (prevents duplicate alerts)
         uses: actions/cache/restore@v4
         id: db-cache
         with:
-          path: data/internships.db
-          key: vtu-db-${{ github.run_id }}
+          path: data/searchcreators.db
+          key: sc-db-${{ github.run_id }}
           restore-keys: |
-            vtu-db-
+            sc-db-
 
-      - name: Ensure config and data directories exist
-        run: |
-          mkdir -p data
-          [ -f config/settings.yaml ] || cp config/settings.example.yaml config/settings.yaml
+      - name: Ensure data directory exists
+        run: mkdir -p data
 
-      - name: Run VTU InternYet 5-minute scan loop & push ntfy alerts
+      - name: Refresh searchcreators.org every 2 minutes & notify only on NEW openings
         env:
           NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
           NTFY_SERVER: ${{ secrets.NTFY_SERVER || 'https://ntfy.sh' }}
@@ -70,52 +60,32 @@ jobs:
           SMTP_EMAIL: ${{ secrets.SMTP_EMAIL }}
           SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
           SMTP_TO_EMAIL: ${{ secrets.SMTP_TO_EMAIL }}
-          AI_PROVIDER: ${{ secrets.AI_PROVIDER || 'template' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          API_PAGE_DELAY_SECONDS: "0.75"
         run: |
           set +e
-          MAX_PAGES="${{ github.event.inputs.max_pages || '5' }}"
-          MAX_NOTIFY="${{ github.event.inputs.max_notify || '15' }}"
           if [ "${{ github.event_name }}" = "schedule" ]; then
-            CYCLES=11
+            CYCLES=27
           else
             CYCLES="${{ github.event.inputs.cycles || '1' }}"
           fi
 
-          echo "Starting VTU InternYet monitor: cycles=$CYCLES, max_pages=$MAX_PAGES, max_notify=$MAX_NOTIFY"
+          echo "Starting searchcreators.org monitor: cycles=$CYCLES (2-minute interval)"
           for ((i=1; i<=CYCLES; i++)); do
-            echo "=== Cycle $i/$CYCLES ($(date -u +'%Y-%m-%d %H:%M:%S UTC')) ==="
-            python -m app.main --api-only --notify-matches --max-pages "$MAX_PAGES" --max-apply "$MAX_NOTIFY" --stats --export data/matches.csv
+            echo "=== Refresh $i/$CYCLES ($(date -u +'%Y-%m-%d %H:%M:%S UTC')) ==="
+            python -m app.searchcreators_monitor --db data/searchcreators.db
             EXIT_CODE=$?
-            if [ "$EXIT_CODE" -eq 2 ]; then
-              echo "::warning::VTU API returned HTTP 429 rate limit on cycle $i; waiting 5 minutes before next scan."
-            elif [ "$EXIT_CODE" -ne 0 ]; then
-              echo "::warning::Cycle $i exited with code $EXIT_CODE; continuing to next cycle."
+            if [ "$EXIT_CODE" -ne 0 ]; then
+              echo "::warning::Refresh $i failed (exit $EXIT_CODE); retrying in 2 minutes."
             fi
 
             if [ "$i" -lt "$CYCLES" ]; then
-              echo "Sleeping 300s until next 5-minute check..."
-              sleep 300
+              sleep 120
             fi
           done
           exit 0
 
-      - name: Save updated SQLite tracking DB
-        if: always() && hashFiles('data/internships.db') != ''
+      - name: Save updated seen-openings DB cache
+        if: always() && hashFiles('data/searchcreators.db') != ''
         uses: actions/cache/save@v4
         with:
-          path: data/internships.db
-          key: vtu-db-${{ github.run_id }}
-
-      - name: Upload matches CSV and log artifact
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: vtu-matches-${{ github.run_number }}
-          path: |
-            data/matches.csv
-            data/hunter.log
-          retention-days: 7
-          if-no-files-found: ignore
+          path: data/searchcreators.db
+          key: sc-db-${{ github.run_id }}
